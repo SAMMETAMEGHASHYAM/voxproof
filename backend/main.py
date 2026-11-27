@@ -1112,8 +1112,7 @@ def get_agreements(x_demo_token: str | None = Header(default=None)):
                 ).fetchall()
         else:
             rows = connection.execute(
-                "SELECT * FROM agreements WHERE workspace_id = ? OR workspace_id IS NULL ORDER BY id DESC",
-                (workspace_id,),
+                "SELECT * FROM agreements WHERE is_demo = 0 OR is_demo IS NULL ORDER BY id DESC",
             ).fetchall()
 
     return [dict(row) for row in rows]
@@ -1139,8 +1138,8 @@ def get_agreement(agreement_id: int, x_demo_token: str | None = Header(default=N
                 ).fetchone()
         else:
             row = connection.execute(
-                "SELECT * FROM agreements WHERE id = ? AND (workspace_id = ? OR workspace_id IS NULL)",
-                (agreement_id, workspace_id),
+                "SELECT * FROM agreements WHERE id = ? AND (is_demo = 0 OR is_demo IS NULL)",
+                (agreement_id,),
             ).fetchone()
 
     if row is None:
@@ -1174,8 +1173,8 @@ def update_agreement(
                 raise HTTPException(status_code=403, detail="Demo sample records are read-only")
             if existing_dict.get("workspace_id") != workspace_id:
                 raise HTTPException(status_code=404, detail="Agreement not found")
-        elif existing_dict.get("workspace_id") not in {None, workspace_id}:
-            raise HTTPException(status_code=404, detail="Agreement not found")
+        elif existing_dict.get("is_demo"):
+            raise HTTPException(status_code=403, detail="Demo sample records are read-only")
 
         updates = request.model_dump(exclude_unset=True)
         if "work_description" in updates and not updates["work_description"]:
@@ -1254,8 +1253,8 @@ def delete_agreement(agreement_id: int, x_demo_token: str | None = Header(defaul
                 raise HTTPException(status_code=403, detail="Demo sample records are read-only")
             if existing["workspace_id"] != workspace_id:
                 raise HTTPException(status_code=404, detail="Agreement not found")
-        elif existing["workspace_id"] not in {None, workspace_id}:
-            raise HTTPException(status_code=404, detail="Agreement not found")
+        elif existing["is_demo"]:
+            raise HTTPException(status_code=403, detail="Demo sample records are read-only")
 
         cursor = connection.execute(
             "DELETE FROM agreements WHERE id = ?",
