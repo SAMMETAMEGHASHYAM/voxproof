@@ -572,6 +572,41 @@ class VoxproofBackendTests(unittest.TestCase):
         self.assertEqual(res["validation_warnings"], [])
         self.assertTrue(res["ready_for_confirmation"])
 
+    def test_16_ephemeral_database_recreation_recovery(self):
+        # Simulate ephemeral storage wipe (e.g., Render Free container restart/recreation)
+        db_file = Path(main.DATABASE)
+        if db_file.exists():
+            db_file.unlink()
+
+        prev_demo = main.DEMO_MODE
+        main.DEMO_MODE = True
+        try:
+            # App must auto-recreate DB, tables, and synthetic demo data without crashing
+            status, _, items = call_api("GET", "/api/agreements")
+            self.assertEqual(status, 200)
+            self.assertTrue(any(item.get("is_demo") == 1 for item in items))
+
+            st_tok, _, sess = call_api("POST", "/api/demo/session")
+            self.assertEqual(st_tok, 200)
+            st_save, _, saved = call_api(
+                "POST", "/api/agreements",
+                {
+                    "transcript": "Repair sink for 1500 rupees by Sunday.",
+                    "work_description": "Repair sink",
+                    "price": 1500,
+                    "deadline": "Sunday",
+                },
+                headers={"X-Demo-Token": sess["token"]},
+            )
+            self.assertEqual(st_save, 200)
+            st_del, _, _ = call_api(
+                "DELETE", f"/api/agreements/{saved['agreement_id']}",
+                headers={"X-Demo-Token": sess["token"]},
+            )
+            self.assertEqual(st_del, 200)
+        finally:
+            main.DEMO_MODE = prev_demo
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

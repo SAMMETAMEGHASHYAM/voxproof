@@ -98,17 +98,81 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 def get_connection():
+    db_path = Path(DATABASE)
+    if DATABASE != ":memory:":
+        db_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DATABASE, timeout=10.0)
     connection.row_factory = sqlite3.Row
     return connection
 
 
+def _ensure_schema(connection: sqlite3.Connection) -> None:
+    """Create agreements table, apply additive columns, and seed demo record if missing."""
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS agreements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transcript TEXT NOT NULL,
+            work_description TEXT NOT NULL,
+            price REAL,
+            deadline TEXT,
+            payment_terms TEXT,
+            responsibilities TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    existing_cols = {
+        row["name"]
+        for row in connection.execute("PRAGMA table_info(agreements)").fetchall()
+    }
+    for col_name, col_type in MIGRATION_COLUMNS.items():
+        if col_name not in existing_cols:
+            connection.execute(
+                f"ALTER TABLE agreements ADD COLUMN {col_name} {col_type}"
+            )
+            logger.info("Applied additive DB column migration: %s", col_name)
+
+    if DEMO_MODE:
+        demo_exists = connection.execute(
+            "SELECT 1 FROM agreements WHERE is_demo = 1 LIMIT 1"
+        ).fetchone()
+        if demo_exists is None:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            connection.execute("""
+                INSERT INTO agreements (
+                    transcript, work_description, price, currency,
+                    advance_amount, remaining_amount, deadline, payment_terms,
+                    responsibilities, status, language, created_at, updated_at,
+                    workspace_id, is_demo
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                SYNTHETIC_DEMO_AGREEMENT["transcript"],
+                SYNTHETIC_DEMO_AGREEMENT["work_description"],
+                SYNTHETIC_DEMO_AGREEMENT["price"],
+                SYNTHETIC_DEMO_AGREEMENT["currency"],
+                SYNTHETIC_DEMO_AGREEMENT["advance_amount"],
+                SYNTHETIC_DEMO_AGREEMENT["remaining_amount"],
+                SYNTHETIC_DEMO_AGREEMENT["deadline"],
+                SYNTHETIC_DEMO_AGREEMENT["payment_terms"],
+                SYNTHETIC_DEMO_AGREEMENT["responsibilities"],
+                SYNTHETIC_DEMO_AGREEMENT["status"],
+                SYNTHETIC_DEMO_AGREEMENT["language"],
+                now_iso,
+                now_iso,
+                SYNTHETIC_DEMO_AGREEMENT["workspace_id"],
+                SYNTHETIC_DEMO_AGREEMENT["is_demo"],
+            ))
+
+
 @contextmanager
 def db_session():
-    """Yield a SQLite connection and guarantee transaction commit/close."""
+    """Yield a SQLite connection, recover cleanly if ephemeral DB was deleted, and commit/close."""
+    needs_init = DATABASE != ":memory:" and not Path(DATABASE).exists()
     connection = get_connection()
     try:
         with connection:
+            if needs_init:
+                _ensure_schema(connection)
             yield connection
     finally:
         connection.close()
@@ -181,61 +245,12 @@ def resolve_demo_workspace(x_demo_token: str | None, require_valid: bool = False
 
 
 def initialize_database():
-    with db_session() as connection:
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS agreements (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                transcript TEXT NOT NULL,
-                work_description TEXT NOT NULL,
-                price REAL,
-                deadline TEXT,
-                payment_terms TEXT,
-                responsibilities TEXT,
-                created_at TEXT NOT NULL
-            )
-        """)
-        existing_cols = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(agreements)").fetchall()
-        }
-        for col_name, col_type in MIGRATION_COLUMNS.items():
-            if col_name not in existing_cols:
-                connection.execute(
-                    f"ALTER TABLE agreements ADD COLUMN {col_name} {col_type}"
-                )
-                logger.info("Applied additive DB column migration: %s", col_name)
-
-        if DEMO_MODE:
-            demo_exists = connection.execute(
-                "SELECT 1 FROM agreements WHERE is_demo = 1 LIMIT 1"
-            ).fetchone()
-            if demo_exists is None:
-                now_iso = datetime.now(timezone.utc).isoformat()
-                connection.execute("""
-                    INSERT INTO agreements (
-                        transcript, work_description, price, currency,
-                        advance_amount, remaining_amount, deadline, payment_terms,
-                        responsibilities, status, language, created_at, updated_at,
-                        workspace_id, is_demo
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    SYNTHETIC_DEMO_AGREEMENT["transcript"],
-                    SYNTHETIC_DEMO_AGREEMENT["work_description"],
-                    SYNTHETIC_DEMO_AGREEMENT["price"],
-                    SYNTHETIC_DEMO_AGREEMENT["currency"],
-                    SYNTHETIC_DEMO_AGREEMENT["advance_amount"],
-                    SYNTHETIC_DEMO_AGREEMENT["remaining_amount"],
-                    SYNTHETIC_DEMO_AGREEMENT["deadline"],
-                    SYNTHETIC_DEMO_AGREEMENT["payment_terms"],
-                    SYNTHETIC_DEMO_AGREEMENT["responsibilities"],
-                    SYNTHETIC_DEMO_AGREEMENT["status"],
-                    SYNTHETIC_DEMO_AGREEMENT["language"],
-                    now_iso,
-                    now_iso,
-                    SYNTHETIC_DEMO_AGREEMENT["workspace_id"],
-                    SYNTHETIC_DEMO_AGREEMENT["is_demo"],
-                ))
+    connection = get_connection()
+    try:
+        with connection:
+            _ensure_schema(connection)
+    finally:
+        connection.close()
 
 
 initialize_database()

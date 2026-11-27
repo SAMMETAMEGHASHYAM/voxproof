@@ -95,7 +95,7 @@ npm run dev
 ### Running Tests & Quality Checks
 
 ```bash
-# Backend automated test suite (15 tests)
+# Backend automated test suite (16 tests)
 ./backend/venv/bin/python -m unittest discover -s backend -p "test_*.py" -v
 
 # Frontend lint & production build
@@ -138,10 +138,10 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs`. Key endp
 
 ## 15. Deployment Instructions
 
-### Option A: Render Blueprint (`render.yaml`)
-1. Push this repository to GitHub (no secret keys required).
+### Option A: Render Free Plan Blueprint (`render.yaml` — ₹0/month)
+1. Push this repository to GitHub (no secret keys or paid add-ons required).
 2. In Render, choose **New → Blueprint** and select `SAMMETAMEGHASHYAM/voxproof`.
-3. `render.yaml` builds `frontend/dist` with `VITE_API_BASE_URL=/api`, runs FastAPI (`VOXPROOF_SERVE_FRONTEND=true`, `VOXPROOF_DEMO_MODE=true`), generates `VOXPROOF_SESSION_SECRET`, serves both UI and `/api/*` from the same HTTPS URL, and mounts a persistent `/var/data` SQLite disk *(note: Render persistent disks require a paid Starter plan; for Render Free tier, remove the `disk:` block and omit `VOXPROOF_DB_PATH` to use ephemeral storage)*.
+3. `render.yaml` deploys **one unified Free Web Service (`plan: free`, `runtime: docker`)** using the root [`Dockerfile`](Dockerfile), building `frontend/dist` with `VITE_API_BASE_URL=/api`, serving both React UI and FastAPI `/api/*` from the same HTTPS URL, enabling `VOXPROOF_DEMO_MODE=true`, generating `VOXPROOF_SESSION_SECRET`, and storing temporary SQLite data at `/tmp/voxproof.db` (auto-recreated cleanly on container restart).
 
 ### Option B: Docker Compose
 ```bash
