@@ -6,20 +6,17 @@
 - **Target Duration:** 2 minutes 55 seconds (Max: 3:00)
 - **Suggested Description:**
   ```text
-  VOXPROOF turns everyday spoken service agreements into clear, reviewable, persistent records — built for India under the theme "Everyday Access for All".
+  VOXPROOF is a voice-first agreement recording prototype designed to help people turn spoken agreements into structured, reviewable records.
 
-  In this demo:
-  0:00 The everyday verbal agreement problem in India
-  0:20 Introducing VOXPROOF (Speak -> Review -> Confirm)
-  0:45 Live voice capture using browser speech recognition
-  1:30 Extracted amount, advance, remaining balance, deadline & responsibilities
-  2:10 Validation, manual editing, read-aloud review & confirmation
-  2:35 Persistent saved record & impact
+  This demo showcases voice dictation, automatic extraction, payment validation, editable agreement details, confirmation and persistent storage.
 
-  GitHub Repository: https://github.com/SAMMETAMEGHASHYAM/voxproof
-  Disclaimer: VOXPROOF helps document what was agreed and does not guarantee legal enforceability.
+  GitHub: https://github.com/SAMMETAMEGHASHYAM/voxproof
+
+  Built for the Scaler × Wispr Flow Hackathon — Round 2.
+
+  #VOXPROOF #VoiceAI #VoiceFirst #Hackathon #India
   ```
-- **Hashtags:** `#VOXPROOF #VoiceAI #IndiaRunsOnVoice #Scaler #WisprFlow #BuildInPublic #EverydayAccessForAll`
+- **Hashtags:** `#VOXPROOF #VoiceAI #VoiceFirst #Hackathon #India`
 
 ---
 
