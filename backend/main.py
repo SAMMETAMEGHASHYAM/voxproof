@@ -305,7 +305,7 @@ AMOUNT_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 CONTEXTUAL_AMOUNT_RE = re.compile(
-    r"(?:\b(?:agreed\s+price|total\s+price|total|price|cost|amount|budget|fee|charge|charges|worth|rate|advance|deposit|remaining|balance|pay|paying|for)\s+(?:is\s+|of\s+|at\s+|around\s+|about\s+)?)(?P<amount>[\d,]+(?:\.\d{1,2})?)(?P<k_suffix>k)?(?!\s*(?:days?|weeks?|months?|years?|hours?|minutes?|hrs?|mins?|am|pm|%|percent|times|rooms?|pipes?|taps?|units?|items?|pieces?)\b)(?![/-]\d)(?!:\d)",
+    r"(?:\b(?:agreed\s+price|total\s+price|total|price|cost|amount|budget|fee|charge|charges|worth|rate|advance|deposit|remaining|balance|pay|paying|for)\s+(?:is\s+|of\s+|at\s+|around\s+|about\s+)?)(?P<amount>[\d,]+(?:\.\d{1,2})?)(?P<k_suffix>k)?(?!\s*(?:st|nd|rd|th|of|days?|weeks?|months?|years?|hours?|minutes?|hrs?|mins?|am|pm|%|percent|times|rooms?|pipes?|taps?|units?|items?|pieces?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)(?![/-]\d)(?!:\d)",
     re.IGNORECASE,
 )
 CONTEXTUAL_AFTER_AMOUNT_RE = re.compile(
@@ -567,25 +567,109 @@ def extract_price(text):
     return extract_payment_breakdown(text)["price"]
 
 
+SPOKEN_ORDINALS = {
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+    "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
+    "eleventh": 11, "twelfth": 12, "thirteenth": 13, "fourteenth": 14, "fifteenth": 15,
+    "sixteenth": 16, "seventeenth": 17, "eighteenth": 18, "nineteenth": 19, "twentieth": 20,
+    "twenty-first": 21, "twenty first": 21, "twenty-second": 22, "twenty second": 22,
+    "twenty-third": 23, "twenty third": 23, "twenty-fourth": 24, "twenty fourth": 24,
+    "twenty-fifth": 25, "twenty fifth": 25, "twenty-sixth": 26, "twenty sixth": 26,
+    "twenty-seventh": 27, "twenty seventh": 27, "twenty-eighth": 28, "twenty eighth": 28,
+    "twenty-ninth": 29, "twenty ninth": 29, "thirtieth": 30,
+    "thirty-first": 31, "thirty first": 31,
+}
+
+MONTH_NAMES = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+MONTH_CANONICAL = {
+    1: "January", 2: "February", 3: "March", 4: "April",
+    5: "May", 6: "June", 7: "July", 8: "August",
+    9: "September", 10: "October", 11: "November", 12: "December",
+}
+
+ORDINAL_PATTERN = "|".join(
+    sorted((re.escape(k) for k in SPOKEN_ORDINALS.keys()), key=len, reverse=True)
+)
+MONTH_PATTERN = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+)
+
+
+def _normalize_extracted_date_phrase(raw: str) -> str:
+    """Format spoken ordinal dates cleanly (e.g. 'the fifteenth of December 2026' -> '15 December 2026')."""
+    cleaned = re.sub(r"^\s*the\s+", "", raw.strip(), flags=re.IGNORECASE)
+
+    # Spoken ordinal + 'of' + Month (+ optional year): e.g. 'fifteenth of December 2026'
+    spoken_dm = re.fullmatch(
+        rf"(?P<ord>{ORDINAL_PATTERN})\s+(?:of\s+)?(?P<month>{MONTH_PATTERN})(?:,?\s+(?P<year>\d{{4}}))?",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if spoken_dm:
+        day = SPOKEN_ORDINALS[re.sub(r"\s+", " ", spoken_dm.group("ord").lower())]
+        month_num = MONTH_NAMES[spoken_dm.group("month").lower()]
+        year = f" {spoken_dm.group('year')}" if spoken_dm.group("year") else ""
+        return f"{day} {MONTH_CANONICAL[month_num]}{year}"
+
+    # Month + spoken ordinal (+ optional year): e.g. 'December fifteenth, 2026'
+    spoken_md = re.fullmatch(
+        rf"(?P<month>{MONTH_PATTERN})\s+(?:the\s+)?(?P<ord>{ORDINAL_PATTERN})(?:,?\s+(?P<year>\d{{4}}))?",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if spoken_md:
+        day = SPOKEN_ORDINALS[re.sub(r"\s+", " ", spoken_md.group("ord").lower())]
+        month_num = MONTH_NAMES[spoken_md.group("month").lower()]
+        year = f", {spoken_md.group('year')}" if spoken_md.group("year") else ""
+        return f"{MONTH_CANONICAL[month_num]} {day}{year}"
+
+    # Numeric ordinal + 'of' + Month (+ optional year): e.g. '15th of December 2026' -> '15th of December 2026' or clean
+    return re.sub(r"\s+", " ", cleaned)
+
+
 def extract_deadline(text):
     weekdays = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
-    months = (
-        "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
-        "jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
-    )
+    day_token = rf"(?:\d{{1,2}}(?:st|nd|rd|th)?|{ORDINAL_PATTERN})"
 
     patterns = [
+        # Preposition + weekday
         rf"\b(?:by|before|on|until)\s+((?:(?:this|next)\s+)?(?:{weekdays})(?:\s+(?:morning|afternoon|evening|night))?)\b",
+        # Preposition + spoken/numeric day-of-month + month (+ optional year): 'by the fifteenth of December 2026', 'by 15th of December 2026', 'by 15 December 2026'
+        rf"\b(?:by|before|on|until|due)\s+(?:the\s+)?({day_token}(?:\s+of)?\s+(?:{MONTH_PATTERN})(?:,?\s+\d{{4}})?)\b",
+        # Preposition + month + day (+ optional year): 'by December 15, 2026', 'by December fifteenth 2026'
+        rf"\b(?:by|before|on|until|due)\s+((?:{MONTH_PATTERN})\s+(?:the\s+)?{day_token}(?:,?\s+\d{{4}})?)\b",
+        # Preposition + relative/numeric date
         r"\b(?:by|before|within|on|until)\s+(tomorrow(?:\s+(?:morning|afternoon|evening|night))?|today|tonight|\d+\s+(?:days?|weeks?|months?)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)\b",
-        rf"\b(?:by|before|on|until)\s+((?:{months})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{months})(?:,?\s+\d{{4}})?)\b",
+        # Preposition + end of week/month or this/next week/month
         r"\b(?:by|before|within)\s+(?:the\s+)?(end\s+of\s+(?:this|the)\s+(?:week|month)|(?:this|next)\s+(?:week|month|weekend))\b",
+        # Standalone explicit calendar dates (without requiring 'by/on'): '15th of December 2026', 'fifteenth of December 2026', '15 December 2026', 'December 15, 2026', '15/12/2026'
+        rf"\b({day_token}\s+of\s+(?:{MONTH_PATTERN})(?:,?\s+\d{{4}})?)\b",
+        rf"\b((?:{ORDINAL_PATTERN})\s+(?:{MONTH_PATTERN})(?:,?\s+\d{{4}})?)\b",
+        rf"\b(\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{MONTH_PATTERN})(?:,?\s+\d{{4}})?)\b",
+        rf"\b((?:{MONTH_PATTERN})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?)\b",
+        r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b",
         rf"\b((?:this|next)\s+(?:{weekdays})(?:\s+(?:morning|afternoon|evening|night))?)\b",
     ]
 
     for pattern in patterns:
         match = re.search(pattern, text, re.IGNORECASE)
         if match:
-            return match.group(1).strip()
+            return _normalize_extracted_date_phrase(match.group(1))
 
     return None
 
@@ -638,7 +722,7 @@ def extract_work_description(text):
         flags=re.IGNORECASE,
     )
     cleaned = re.sub(
-        r"\b(?:by|before|within|until|on)\s+(?:tomorrow(?:\s+(?:morning|afternoon|evening|night))?|today|tonight|next\s+\w+|this\s+\w+|\d+\s+(?:days?|weeks?|months?)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?)\b",
+        rf"\b(?:by|before|within|until|on)\s+(?:the\s+)?(?:tomorrow(?:\s+(?:morning|afternoon|evening|night))?|today|tonight|next\s+\w+|this\s+\w+|\d+\s+(?:days?|weeks?|months?)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:morning|afternoon|evening|night))?|(?:(?:\d{{1,2}}(?:st|nd|rd|th)?|{ORDINAL_PATTERN})(?:\s+of)?\s+(?:{MONTH_PATTERN})(?:,?\s+\d{{4}})?)|(?:(?:{MONTH_PATTERN})\s+(?:the\s+)?(?:\d{{1,2}}(?:st|nd|rd|th)?|{ORDINAL_PATTERN})(?:,?\s+\d{{4}})?)|\d{{1,2}}[/-]\d{{1,2}}(?:[/-]\d{{2,4}})?)\b",
         "",
         cleaned,
         flags=re.IGNORECASE,
@@ -707,7 +791,7 @@ def detect_ambiguities(text: str, price: float | None, deadline: str | None) -> 
         ambiguities.append("Deadline is vague; specify a clear date or day")
 
     deadline_mentions = re.findall(
-        r"\b(?:by|before|on|until)\s+(?:(?:this|next)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|tonight|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)\b",
+        rf"\b(?:by|before|on|until)\s+(?:the\s+)?(?:(?:this|next)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|tonight|\d{{1,2}}[/-]\d{{1,2}}(?:[/-]\d{{2,4}})?|(?:\d{{1,2}}(?:st|nd|rd|th)?|{ORDINAL_PATTERN})(?:\s+of)?\s+(?:{MONTH_PATTERN})(?:,?\s+\d{{4}})?|(?:{MONTH_PATTERN})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?)\b",
         text,
         re.IGNORECASE,
     )
@@ -721,17 +805,50 @@ def validate_deadline_date(deadline: str | None) -> str | None:
     """Return an error message if deadline contains an invalid calendar date."""
     if not deadline:
         return None
-    numeric_match = re.fullmatch(r"\s*(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\s*", deadline)
-    if not numeric_match:
+    cleaned = deadline.strip()
+
+    numeric_match = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?", cleaned)
+    if numeric_match:
+        day = int(numeric_match.group(1))
+        month = int(numeric_match.group(2))
+        year_raw = numeric_match.group(3)
+        year = int(year_raw) + (2000 if year_raw and len(year_raw) == 2 else 0) if year_raw else 2026
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            return f"Completion deadline '{deadline}' is not a valid calendar date"
         return None
-    day = int(numeric_match.group(1))
-    month = int(numeric_match.group(2))
-    year_raw = numeric_match.group(3)
-    year = int(year_raw) + (2000 if year_raw and len(year_raw) == 2 else 0) if year_raw else 2026
-    try:
-        datetime(year, month, day)
-    except ValueError:
-        return f"Completion deadline '{deadline}' is not a valid calendar date"
+
+    dm_match = re.fullmatch(
+        rf"(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+({MONTH_PATTERN})(?:,?\s+(\d{{4}}))?",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if dm_match:
+        day = int(dm_match.group(1))
+        month = MONTH_NAMES[dm_match.group(2).lower()]
+        year = int(dm_match.group(3)) if dm_match.group(3) else 2026
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            return f"Completion deadline '{deadline}' is not a valid calendar date"
+        return None
+
+    md_match = re.fullmatch(
+        rf"({MONTH_PATTERN})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    if md_match:
+        month = MONTH_NAMES[md_match.group(1).lower()]
+        day = int(md_match.group(2))
+        year = int(md_match.group(3)) if md_match.group(3) else 2026
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            return f"Completion deadline '{deadline}' is not a valid calendar date"
+        return None
+
     return None
 
 

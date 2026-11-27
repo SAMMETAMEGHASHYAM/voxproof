@@ -467,6 +467,62 @@ class VoxproofBackendTests(unittest.TestCase):
         self.assertEqual(good["validation_warnings"], [])
         self.assertTrue(good["ready_for_confirmation"])
 
+    def test_14_spoken_and_natural_english_deadline_formats(self):
+        # 1. Exact reported case: 'by the fifteenth of December 2026'
+        reported = (
+            "Repair office network cabling for 15 000 rupees. "
+            "The project must be completed by the fifteenth of December 2026. "
+            "Pay 5000 advance and remaining after completion. Contractor will supply cables."
+        )
+        st, _, res = call_api("POST", "/agreements/extract", {"transcript": reported})
+        self.assertEqual(st, 200)
+        self.assertEqual(res["transcript"], reported)
+        self.assertEqual(res["price"], 15000.0)
+        self.assertEqual(res["deadline"], "15 December 2026")
+        self.assertNotIn("Completion deadline", res["missing_fields"])
+        self.assertEqual(res["validation_warnings"], [])
+        self.assertTrue(res["ready_for_confirmation"])
+
+        # 2. All requested date variants (with & without 'by')
+        date_cases = [
+            ("Complete painting by fifteenth of December 2026 for 5000 rupees.", "15 December 2026"),
+            ("Complete painting by 15th of December 2026 for 5000 rupees.", "15th of December 2026"),
+            ("Complete painting by 15 December 2026 for 5000 rupees.", "15 December 2026"),
+            ("Complete painting by December 15, 2026 for 5000 rupees.", "December 15, 2026"),
+            ("Complete painting by 15/12/2026 for 5000 rupees.", "15/12/2026"),
+            ("Complete painting. Deadline is 15th of December 2026 for 5000 rupees.", "15th of December 2026"),
+            ("Complete painting. Due December 15, 2026 for 5000 rupees.", "December 15, 2026"),
+            ("Complete painting. Due 15/12/2026 for 5000 rupees.", "15/12/2026"),
+            ("Complete painting by the twenty-first of January 2027 for 5000 rupees.", "21 January 2027"),
+        ]
+        for text, expected_deadline in date_cases:
+            status, _, data = call_api("POST", "/agreements/extract", {"transcript": text})
+            self.assertEqual(status, 200)
+            self.assertEqual(data["transcript"], text)
+            self.assertEqual(data["price"], 5000.0)
+            self.assertEqual(data["deadline"], expected_deadline, f"Failed for: {text}")
+            self.assertNotIn("Completion deadline", data["missing_fields"])
+
+        # 3. Absent or ambiguous deadlines must NOT be invented
+        st, _, vague = call_api(
+            "POST", "/agreements/extract",
+            {"transcript": "Paint the room for 5000 rupees soon."}
+        )
+        self.assertEqual(st, 200)
+        self.assertIsNone(vague["deadline"])
+        self.assertIn("Completion deadline", vague["missing_fields"])
+        self.assertFalse(vague["ready_for_confirmation"])
+
+        # 4. Invalid spoken/month calendar date rejected cleanly
+        st, _, bad_month_date = call_api(
+            "POST", "/agreements/extract",
+            {"transcript": "Paint the room by the thirtieth of February 2026 for 5000 rupees."}
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(bad_month_date["deadline"], "30 February 2026")
+        self.assertTrue(any("calendar date" in w.lower() for w in bad_month_date["validation_warnings"]))
+        self.assertFalse(bad_month_date["ready_for_confirmation"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
