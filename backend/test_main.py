@@ -406,6 +406,67 @@ class VoxproofBackendTests(unittest.TestCase):
         finally:
             main.DEMO_MODE = prev_demo
 
+    def test_13_speech_to_text_spaced_indian_numbers_and_consistency(self):
+        # 1. Space-separated STT output: '15 000' -> 15000, preserving original transcript verbatim
+        spaced_transcript = (
+            "I am hiring a carpenter to repair the main door. "
+            "The agreed price is 15 000 rupees. "
+            "He will complete the work by Sunday evening."
+        )
+        status, _, res = call_api("POST", "/agreements/extract", {"transcript": spaced_transcript})
+        self.assertEqual(status, 200)
+        self.assertEqual(res["transcript"], spaced_transcript)
+        self.assertEqual(res["price"], 15000.0)
+        self.assertEqual(res["currency"], "INR")
+
+        # 2. Comma-separated, plain numeric, Indian grouping, and spoken English formats
+        variants = [
+            ("Fix roof for 15,000 rupees by Friday.", 15000.0),
+            ("Fix roof for 15000 rupees by Friday.", 15000.0),
+            ("Fix roof for fifteen thousand rupees by Friday.", 15000.0),
+            ("Fix roof for 15 thousand rupees by Friday.", 15000.0),
+            ("Fix roof for seven thousand rupees by Friday.", 7000.0),
+            ("Fix roof for 1 50 000 rupees by Friday.", 150000.0),
+            ("Fix roof for 1,50,000 rupees by Friday.", 150000.0),
+        ]
+        for text, expected_price in variants:
+            st, _, data = call_api("POST", "/agreements/extract", {"transcript": text})
+            self.assertEqual(st, 200)
+            self.assertEqual(data["price"], expected_price, f"Failed for: {text}")
+            self.assertEqual(data["transcript"], text)
+
+        # 3. Independent total, advance, remaining + inconsistent math warning (15,000 != 7,000 + 10,000)
+        inconsistent_stt = (
+            "Paint the house. Total price is 15 000 rupees. "
+            "I will pay 7 000 rupees advance and remaining 10 000 rupees after completion by Sunday. "
+            "Painter will provide brushes."
+        )
+        st, _, bad = call_api("POST", "/agreements/extract", {"transcript": inconsistent_stt})
+        self.assertEqual(st, 200)
+        self.assertEqual(bad["transcript"], inconsistent_stt)
+        self.assertEqual(bad["price"], 15000.0)
+        self.assertEqual(bad["advance_amount"], 7000.0)
+        self.assertEqual(bad["remaining_amount"], 10000.0)
+        self.assertTrue(any("does not match total price" in w for w in bad["validation_warnings"]))
+        self.assertFalse(bad["ready_for_confirmation"])
+
+        # 4. Run-on STT transcript without periods + spoken words & consistent math (15,000 = 7,000 + 8,000)
+        consistent_runon = (
+            "I am hiring a plumber to fix the bathroom pipeline total price is fifteen thousand rupees "
+            "he will complete the work by Monday evening I will pay seven thousand rupees advance "
+            "and remaining eight thousand rupees after completion the plumber will bring pipes"
+        )
+        st, _, good = call_api("POST", "/agreements/extract", {"transcript": consistent_runon})
+        self.assertEqual(st, 200)
+        self.assertEqual(good["transcript"], consistent_runon)
+        self.assertEqual(good["work_description"], "I am hiring a plumber to fix the bathroom pipeline")
+        self.assertEqual(good["price"], 15000.0)
+        self.assertEqual(good["advance_amount"], 7000.0)
+        self.assertEqual(good["remaining_amount"], 8000.0)
+        self.assertEqual(good["deadline"], "Monday evening")
+        self.assertEqual(good["validation_warnings"], [])
+        self.assertTrue(good["ready_for_confirmation"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

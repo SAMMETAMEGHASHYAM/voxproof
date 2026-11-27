@@ -308,6 +308,10 @@ CONTEXTUAL_AMOUNT_RE = re.compile(
     r"(?:\b(?:agreed\s+price|total\s+price|total|price|cost|amount|budget|fee|charge|charges|worth|rate|advance|deposit|remaining|balance|pay|paying|for)\s+(?:is\s+|of\s+|at\s+|around\s+|about\s+)?)(?P<amount>[\d,]+(?:\.\d{1,2})?)(?P<k_suffix>k)?(?!\s*(?:days?|weeks?|months?|years?|hours?|minutes?|hrs?|mins?|am|pm|%|percent|times|rooms?|pipes?|taps?|units?|items?|pieces?)\b)(?![/-]\d)(?!:\d)",
     re.IGNORECASE,
 )
+CONTEXTUAL_AFTER_AMOUNT_RE = re.compile(
+    r"(?P<amount>[\d,]+(?:\.\d{1,2})?)(?P<k_suffix>k)?\s+(?:as\s+(?:an?\s+)?)?(?:advance|upfront|deposit|remaining|balance|total|only)\b",
+    re.IGNORECASE,
+)
 ADVANCE_CONTEXT_RE = re.compile(r"\b(advance|upfront|deposit|token|booking|initially)\b", re.IGNORECASE)
 REMAINING_CONTEXT_RE = re.compile(
     r"\b(remaining|balance|rest|pending|later|after\s+(?:the\s+)?work|after\s+completion|on\s+completion|upon\s+completion|when\s+(?:work\s+is\s+)?completed|final\s+payment)\b",
@@ -342,6 +346,18 @@ SPOKEN_AFTER_CONTEXT_RE = re.compile(
     rf"\b(?P<ctx>agreed\s+price|total\s+price|total|price|cost|amount|budget|fee|charge|worth|advance|deposit|remaining|balance|pay|paying|for)\s+(?:is\s+|of\s+|at\s+)?(?P<words>(?:{SPOKEN_WORD_LIST})(?:[\s-]+(?:and\s+)?(?:{SPOKEN_WORD_LIST}))*)\b(?!\s*(?:days?|weeks?|months?|years?|hours?|minutes?|rooms?|items?|pieces?|units?|am|pm|%|percent|times)\b)",
     re.IGNORECASE,
 )
+SPOKEN_BEFORE_ROLE_RE = re.compile(
+    rf"\b(?P<words>(?:{SPOKEN_WORD_LIST})(?:[\s-]+(?:and\s+)?(?:{SPOKEN_WORD_LIST}))*)\s+(?P<role>(?:as\s+(?:an?\s+)?)?(?:advance|upfront|deposit|remaining|balance|total))\b",
+    re.IGNORECASE,
+)
+MIXED_DIGIT_SCALE_RE = re.compile(
+    r"\b(?P<num>\d+(?:\.\d+)?)\s*(?P<scale>hundred|thousand|lakh|lac|crore)s?\b(?!\s*(?:days?|weeks?|months?|years?|hours?|minutes?|times)\b)",
+    re.IGNORECASE,
+)
+SPACE_COMMA_IN_NUM_RE = re.compile(r"(?<=\d)\s*,\s*(?=\d)")
+SPACE_GROUPED_NUMBER_RE = re.compile(
+    r"\b(?:\d{1,2}(?:[ \u00A0]\d{2})+[ \u00A0]\d{3}|\d{1,3}(?:[ \u00A0]\d{3})+)(?:\.\d{1,2})?\b"
+)
 
 
 def _spoken_words_to_number(phrase: str) -> float | None:
@@ -369,7 +385,24 @@ def _spoken_words_to_number(phrase: str) -> float | None:
 
 
 def normalize_spoken_amounts(text: str) -> str:
-    """Convert spoken English number phrases in monetary/price contexts into digits."""
+    """Normalize space-grouped digits, mixed digit-scales, and spoken English amounts for extraction only."""
+    # Collapse STT spacing around commas inside numbers and strip numeric thousands commas
+    normalized = SPACE_COMMA_IN_NUM_RE.sub(",", text)
+    normalized = re.sub(r"(?<=\d),(?=\d)", "", normalized)
+
+    # Collapse STT space-separated thousands/Indian groups (e.g. '15 000' -> '15000', '1 50 000' -> '150000')
+    normalized = SPACE_GROUPED_NUMBER_RE.sub(
+        lambda m: re.sub(r"[ \u00A0]+", "", m.group(0)),
+        normalized,
+    )
+
+    # Convert mixed digit + scale expressions (e.g. '15 thousand' -> '15000', '1.5 lakh' -> '150000')
+    def replace_mixed_scale(match: re.Match[str]) -> str:
+        val = float(match.group("num")) * SPOKEN_SCALES[match.group("scale").lower()]
+        return str(int(val)) if val.is_integer() else str(val)
+
+    normalized = MIXED_DIGIT_SCALE_RE.sub(replace_mixed_scale, normalized)
+
     def replace_before_curr(match: re.Match[str]) -> str:
         val = _spoken_words_to_number(match.group("words"))
         if val is None:
@@ -377,7 +410,7 @@ def normalize_spoken_amounts(text: str) -> str:
         num_str = str(int(val)) if val.is_integer() else str(val)
         return f"{num_str} {match.group('curr')}"
 
-    normalized = SPOKEN_BEFORE_CURRENCY_RE.sub(replace_before_curr, text)
+    normalized = SPOKEN_BEFORE_CURRENCY_RE.sub(replace_before_curr, normalized)
 
     def replace_after_ctx(match: re.Match[str]) -> str:
         val = _spoken_words_to_number(match.group("words"))
@@ -386,7 +419,16 @@ def normalize_spoken_amounts(text: str) -> str:
         num_str = str(int(val)) if val.is_integer() else str(val)
         return f"{match.group('ctx')} {num_str}"
 
-    return SPOKEN_AFTER_CONTEXT_RE.sub(replace_after_ctx, normalized)
+    normalized = SPOKEN_AFTER_CONTEXT_RE.sub(replace_after_ctx, normalized)
+
+    def replace_before_role(match: re.Match[str]) -> str:
+        val = _spoken_words_to_number(match.group("words"))
+        if val is None:
+            return match.group(0)
+        num_str = str(int(val)) if val.is_integer() else str(val)
+        return f"{num_str} {match.group('role')}"
+
+    return SPOKEN_BEFORE_ROLE_RE.sub(replace_before_role, normalized)
 
 
 def _normalize_currency(raw: str | None) -> str | None:
@@ -398,7 +440,11 @@ def _normalize_currency(raw: str | None) -> str | None:
 def extract_payment_breakdown(text: str) -> dict:
     """Extract total price, currency, advance, remaining amounts, and numeric conflicts."""
     normalized_text = normalize_spoken_amounts(text)
-    clauses = [c.strip() for c in re.split(r"[.!?;,]+|\b(?:and|with|plus|then)\b", normalized_text) if c.strip()]
+    clauses = [
+        c.strip()
+        for c in re.split(r"[.!?;]+|(?<!\d),+(?!\d)|\b(?:and|with|plus|then)\b", normalized_text)
+        if c.strip()
+    ]
     total_candidates: list[float] = []
     advance_candidates: list[float] = []
     remaining_candidates: list[float] = []
@@ -406,7 +452,7 @@ def extract_payment_breakdown(text: str) -> dict:
     detected_currencies: list[str] = []
 
     for clause in clauses:
-        matches: list[tuple[int, float, str | None]] = []
+        matches: list[tuple[int, int, float, str | None]] = []
         seen_spans: list[tuple[int, int]] = []
 
         for pattern in (AMOUNT_PREFIX_RE, AMOUNT_SUFFIX_RE):
@@ -420,27 +466,35 @@ def extract_payment_breakdown(text: str) -> dict:
                     value *= 1000.0
                 raw_curr = match.groupdict().get("currency")
                 curr = _normalize_currency(raw_curr) if raw_curr else ("INR" if "/-" in match.group(0) else None)
-                matches.append((span[0], value, curr))
+                matches.append((span[0], span[1], value, curr))
 
-        for match in CONTEXTUAL_AMOUNT_RE.finditer(clause):
-            span = match.span("amount")
-            if any(not (span[1] <= s[0] or span[0] >= s[1]) for s in seen_spans):
-                continue
-            seen_spans.append(span)
-            value = float(match.group("amount").replace(",", ""))
-            if match.group("k_suffix"):
-                value *= 1000.0
-            matches.append((span[0], value, None))
+        for pattern in (CONTEXTUAL_AMOUNT_RE, CONTEXTUAL_AFTER_AMOUNT_RE):
+            for match in pattern.finditer(clause):
+                span = match.span("amount")
+                if any(not (span[1] <= s[0] or span[0] >= s[1]) for s in seen_spans):
+                    continue
+                seen_spans.append(span)
+                value = float(match.group("amount").replace(",", ""))
+                if match.group("k_suffix"):
+                    value *= 1000.0
+                matches.append((span[0], span[1], value, None))
 
         matches.sort(key=lambda item: item[0])
 
-        for _, value, curr in matches:
+        for idx, (m_start, m_end, value, curr) in enumerate(matches):
             if curr and curr not in detected_currencies:
                 detected_currencies.append(curr)
 
-            is_total = bool(TOTAL_CONTEXT_RE.search(clause))
-            is_advance = bool(ADVANCE_CONTEXT_RE.search(clause))
-            is_remaining = bool(REMAINING_CONTEXT_RE.search(clause))
+            # Bound context window between adjacent amounts in run-on speech transcripts
+            prev_end = matches[idx - 1][1] if idx > 0 else 0
+            next_start = matches[idx + 1][0] if idx + 1 < len(matches) else len(clause)
+            window_start = max(prev_end, m_start - 40)
+            window_end = min(next_start, m_end + 40)
+            local_window = clause[window_start:window_end]
+
+            is_total = bool(TOTAL_CONTEXT_RE.search(local_window))
+            is_advance = bool(ADVANCE_CONTEXT_RE.search(local_window))
+            is_remaining = bool(REMAINING_CONTEXT_RE.search(local_window))
 
             if is_total and not is_advance and not is_remaining:
                 total_candidates.append(value)
@@ -557,8 +611,16 @@ def extract_work_description(text):
 
     # Single-sentence or mixed-clause fallback: take first sentence and strip trailing price/deadline phrases.
     first_sentence = sentences[0] if sentences else text
+    run_on_split = re.split(
+        r"\b(?:the\s+(?:agreed|total)\s+price|total\s+price|agreed\s+price|price\s+is|i\s+will\s+pay|he\s+will\s+complete|she\s+will\s+complete)\b",
+        first_sentence,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )
+    if len(run_on_split) > 1 and len(run_on_split[0].strip()) >= 5:
+        first_sentence = run_on_split[0].strip()
     cleaned = re.sub(
-        r"\b(?:for|at|with)?\s*(?:₹|rs\.?|inr|rupees?|\$|usd|€|eur|£|gbp)\s*[\d,]+(?:\.\d{1,2})?\b",
+        r"\b(?:for|at|with)?\s*(?:₹|rs\.?|inr|rupees?|\$|usd|€|eur|£|gbp)\s*[\d,\s]+(?:\.\d{1,2})?\b",
         "",
         first_sentence,
         flags=re.IGNORECASE,
