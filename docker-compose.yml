@@ -1,0 +1,36 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      VOXPROOF_DB_PATH: /app/data/voxproof.db
+      VOXPROOF_DEMO_MODE: ${VOXPROOF_DEMO_MODE:-true}
+      VOXPROOF_CORS_ORIGINS: ${VOXPROOF_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000}
+      VOXPROOF_RATE_LIMIT_PER_MIN: ${VOXPROOF_RATE_LIMIT_PER_MIN:-120}
+    ports:
+      - "8000:8000"
+    volumes:
+      - voxproof_data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api}
+    ports:
+      - "3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  voxproof_data:

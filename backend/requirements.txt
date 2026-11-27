@@ -1,0 +1,5 @@
+# Direct runtime dependencies for VOXPROOF backend
+fastapi==0.165.0
+pydantic==2.14.4
+python-multipart==0.0.34
+uvicorn==0.54.0

@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: voxproof-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    disk:
+      name: voxproof-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: VOXPROOF_DB_PATH
+        value: /var/data/voxproof.db
+      - key: VOXPROOF_DEMO_MODE
+        value: "true"
+      - key: VOXPROOF_RATE_LIMIT_PER_MIN
+        value: "120"
+      - key: VOXPROOF_CORS_ORIGINS
+        sync: false
+
+  - type: web
+    name: voxproof-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
