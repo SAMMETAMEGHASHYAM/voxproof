@@ -351,7 +351,7 @@ class VoxproofBackendTests(unittest.TestCase):
         self.assertTrue(any("non-english" in a.lower() for a in hindi["ambiguous_terms"]))
         self.assertFalse(hindi["ready_for_confirmation"])
 
-        # Temporarily enable DEMO_MODE to verify public isolation
+        # Temporarily enable DEMO_MODE to verify cryptographic session token isolation
         prev_demo = main.DEMO_MODE
         main.DEMO_MODE = True
         try:
@@ -359,16 +359,38 @@ class VoxproofBackendTests(unittest.TestCase):
             # Anonymous caller sees only synthetic demo records
             status, _, anon_list = call_api("GET", "/agreements")
             self.assertEqual(status, 200)
+            self.assertTrue(len(anon_list) >= 1)
             self.assertTrue(all(item["is_demo"] == 1 for item in anon_list))
 
-            # Anonymous save without workspace header is rejected
+            # Anonymous save without server-issued token is rejected (401)
             status, _, _ = call_api("POST", "/agreements", {
                 "transcript": "Fix tap for 500 rupees by Sunday.",
                 "work_description": "Fix tap",
                 "price": 500,
                 "deadline": "Sunday",
             })
-            self.assertEqual(status, 403)
+            self.assertEqual(status, 401)
+
+            # Spoofed/forged token or raw X-Workspace-Id header cannot bypass auth
+            status, _, _ = call_api(
+                "POST", "/agreements",
+                {
+                    "transcript": "Fix tap for 500 rupees by Sunday.",
+                    "work_description": "Spoofed tap",
+                    "price": 500,
+                    "deadline": "Sunday",
+                },
+                headers={"X-Demo-Token": "forged_session.bad_signature", "X-Workspace-Id": "default"},
+            )
+            self.assertEqual(status, 401)
+
+            # Issue real server-signed tokens for Visitor A and Visitor B
+            st_a, _, sess_a = call_api("POST", "/demo/session")
+            st_b, _, sess_b = call_api("POST", "/demo/session")
+            self.assertEqual(st_a, 200)
+            self.assertEqual(st_b, 200)
+            token_a = sess_a["token"]
+            token_b = sess_b["token"]
 
             # Visitor A saves record
             status, _, created = call_api(
@@ -379,29 +401,36 @@ class VoxproofBackendTests(unittest.TestCase):
                     "price": 500,
                     "deadline": "Sunday",
                 },
-                headers={"X-Workspace-Id": "vp_visitor_a_1234"},
+                headers={"X-Demo-Token": token_a},
             )
             self.assertEqual(status, 200)
             aid = created["agreement_id"]
 
-            # Visitor B cannot see or delete Visitor A's record
-            status, _, list_b = call_api("GET", "/agreements", headers={"X-Workspace-Id": "vp_visitor_b_5678"})
+            # Visitor B cannot see, edit, or delete Visitor A's record
+            status, _, list_b = call_api("GET", "/agreements", headers={"X-Demo-Token": token_b})
             self.assertEqual(status, 200)
             self.assertFalse(any(item["id"] == aid for item in list_b))
 
-            status, _, _ = call_api("GET", f"/agreements/{aid}", headers={"X-Workspace-Id": "vp_visitor_b_5678"})
+            status, _, _ = call_api("GET", f"/agreements/{aid}", headers={"X-Demo-Token": token_b})
             self.assertEqual(status, 404)
 
-            status, _, _ = call_api("DELETE", f"/agreements/{aid}", headers={"X-Workspace-Id": "vp_visitor_b_5678"})
+            status, _, _ = call_api(
+                "PATCH", f"/agreements/{aid}",
+                {"price": 999},
+                headers={"X-Demo-Token": token_b},
+            )
             self.assertEqual(status, 404)
 
-            # Demo sample record cannot be deleted
+            status, _, _ = call_api("DELETE", f"/agreements/{aid}", headers={"X-Demo-Token": token_b})
+            self.assertEqual(status, 404)
+
+            # Demo sample record cannot be modified or deleted
             demo_id = anon_list[0]["id"]
-            status, _, _ = call_api("DELETE", f"/agreements/{demo_id}", headers={"X-Workspace-Id": "vp_visitor_a_1234"})
+            status, _, _ = call_api("DELETE", f"/agreements/{demo_id}", headers={"X-Demo-Token": token_a})
             self.assertEqual(status, 403)
 
             # Visitor A cleans up own record
-            status, _, _ = call_api("DELETE", f"/agreements/{aid}", headers={"X-Workspace-Id": "vp_visitor_a_1234"})
+            status, _, _ = call_api("DELETE", f"/agreements/{aid}", headers={"X-Demo-Token": token_a})
             self.assertEqual(status, 200)
         finally:
             main.DEMO_MODE = prev_demo
@@ -522,6 +551,26 @@ class VoxproofBackendTests(unittest.TestCase):
         self.assertEqual(bad_month_date["deadline"], "30 February 2026")
         self.assertTrue(any("calendar date" in w.lower() for w in bad_month_date["validation_warnings"]))
         self.assertFalse(bad_month_date["ready_for_confirmation"])
+
+    def test_15_api_prefix_routing_and_spoken_breakdown(self):
+        st, _, health = call_api("GET", "/api/health")
+        self.assertEqual(st, 200)
+        self.assertEqual(health["status"], "healthy")
+
+        transcript = (
+            "Install kitchen cabinets. Total price is fifteen thousand rupees. "
+            "I will pay seven thousand advance and eight thousand remaining after completion "
+            "by 15 December 2026. Carpenter will supply hinges."
+        )
+        st, _, res = call_api("POST", "/api/agreements/extract", {"transcript": transcript})
+        self.assertEqual(st, 200)
+        self.assertEqual(res["transcript"], transcript)
+        self.assertEqual(res["price"], 15000.0)
+        self.assertEqual(res["advance_amount"], 7000.0)
+        self.assertEqual(res["remaining_amount"], 8000.0)
+        self.assertEqual(res["deadline"], "15 December 2026")
+        self.assertEqual(res["validation_warnings"], [])
+        self.assertTrue(res["ready_for_confirmation"])
 
 
 if __name__ == "__main__":

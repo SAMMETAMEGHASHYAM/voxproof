@@ -2,19 +2,18 @@
 
 ## Automated Verification Summary
 
-- **Backend Unit & API Integration Tests:** `12/12` passed (`./backend/venv/bin/python -m unittest discover -s backend -p "test_*.py" -v`)
+- **Backend Unit & API Integration Tests:** `15/15` passed (`./backend/venv/bin/python -m unittest discover -s backend -p "test_*.py" -v`)
 - **Frontend Linter (`oxlint`):** `0` errors, `0` warnings (`npm run lint`)
 - **Frontend Production Build (`tsc -b && vite build`):** Succeeded cleanly (`npm run build`)
-- **SQLite Process-Restart Persistence:** Verified via two-process `uvicorn` restart test on isolated DB.
+- **Secret Scan (`gitleaks`):** Verified zero secrets or `.env`/`.db` files in Git history or working tree.
 
-## Round 2 Submission Checklist
+## Round 2 Deliverables Checklist
 
-- [x] Deterministic extraction, spoken English numbers, payment consistency validation, and form auto-clear implemented and tested
-- [x] Safe public demo workspace isolation (`VOXPROOF_DEMO_MODE` + `X-Workspace-Id`) implemented and tested
-- [x] Compatible Docker Compose (`docker-compose.yml`, `Dockerfile`s, `.dockerignore`) and Render Blueprint (`render.yaml`) prepared
-- [x] Public GitHub repository prepared and pushed (`https://github.com/SAMMETAMEGHASHYAM/voxproof`) without secrets or local `.db` files
-- [x] Pitch deck PDF generated (`submission/VOXPROOF_Pitch_Deck.pdf`)
-- [x] 3-minute YouTube demo script & recording checklist prepared (`submission/YOUTUBE_DEMO_SCRIPT.md`, `submission/VIDEO_RECORDING_CHECKLIST.md`)
-- [ ] Run `docker compose up --build` on a host with Docker installed (Docker CLI not installed on build machine)
-- [ ] Complete live Render cloud deployment & paste live URL into submission form (requires external Render dashboard authorization)
-- [ ] Record live Chrome voice demo (<= 3 minutes) and upload to YouTube
+- [x] **Public GitHub Repository:** `https://github.com/SAMMETAMEGHASHYAM/voxproof` (MIT `LICENSE`, full 20-section `README.md`, zero secrets/DBs)
+- [x] **Pitch Deck PDF:** `submission/VOXPROOF_Pitch_Deck.pdf` (10 slides, accurate claims only)
+- [x] **YouTube Demo Package:** `submission/YOUTUBE_DEMO_SCRIPT.md` & `submission/VIDEO_RECORDING_CHECKLIST.md` (max 3:00 script, metadata, hashtags)
+- [x] **Deployment Configs:** `render.yaml` (unified single-URL HTTPS + `/api/*`), `docker-compose.yml`, `Dockerfile`s
+- [ ] **Live Browser Mic Verification:** Test microphone dictation in Google Chrome (`http://localhost:5173`)
+- [ ] **Docker Compose Execution:** Run `docker compose up --build` on a host with Docker installed
+- [ ] **Live Cloud Deployment (Optional Bonus):** Authorize `render.yaml` Blueprint on Render
+- [ ] **YouTube Upload:** Record screen + live voice demo (<= 3:00) and upload as Public or Unlisted

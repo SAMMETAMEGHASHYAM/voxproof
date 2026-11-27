@@ -1,21 +1,25 @@
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') || 'http://127.0.0.1:8000'
 
-const WORKSPACE_STORAGE_KEY = 'voxproof-workspace-id'
+const DEMO_TOKEN_STORAGE_KEY = 'voxproof-demo-token'
 
-export function getWorkspaceId(): string {
+async function getDemoToken(forceRefresh = false): Promise<string | null> {
   try {
-    const existing = localStorage.getItem(WORKSPACE_STORAGE_KEY)
-    if (existing && existing.length >= 8) return existing
-    const generated =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? `vp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`
-        : `vp_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
-    localStorage.setItem(WORKSPACE_STORAGE_KEY, generated)
-    return generated
+    if (!forceRefresh) {
+      const existing = sessionStorage.getItem(DEMO_TOKEN_STORAGE_KEY)
+      if (existing && existing.includes('.')) return existing
+    }
+    const response = await fetch(`${API_BASE_URL}/demo/session`, { method: 'POST' })
+    if (!response.ok) return null
+    const data = (await response.json()) as { token?: string }
+    if (data?.token) {
+      sessionStorage.setItem(DEMO_TOKEN_STORAGE_KEY, data.token)
+      return data.token
+    }
   } catch {
-    return 'vp_session_default'
+    // Ignore when backend is unreachable; requestJson surfaces connection errors cleanly
   }
+  return null
 }
 
 export type ExtractionResult = {
@@ -98,13 +102,14 @@ async function parseErrorMessage(response: Response): Promise<string> {
   return `Request failed with status ${response.status}`
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(path: string, init?: RequestInit, retryAuth = true): Promise<T> {
   let response: Response
+  const demoToken = await getDemoToken(false)
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       headers: {
         'Content-Type': 'application/json',
-        'X-Workspace-Id': getWorkspaceId(),
+        ...(demoToken ? { 'X-Demo-Token': demoToken } : {}),
         ...(init?.headers || {}),
       },
       ...init,
@@ -113,6 +118,13 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(
       `Unable to reach the VOXPROOF backend at ${API_BASE_URL}. Ensure the FastAPI server is running.`
     )
+  }
+
+  if (response.status === 401 && retryAuth) {
+    const refreshed = await getDemoToken(true)
+    if (refreshed) {
+      return requestJson<T>(path, init, false)
+    }
   }
 
   if (!response.ok) {

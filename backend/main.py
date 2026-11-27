@@ -1,22 +1,34 @@
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import time
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 BASE_DIR = Path(__file__).resolve().parent
+FRONTEND_DIST_DIR = BASE_DIR.parent / "frontend" / "dist"
 DATABASE = os.getenv("VOXPROOF_DB_PATH", str(BASE_DIR / "voxproof.db"))
 DEMO_MODE = os.getenv("VOXPROOF_DEMO_MODE", "false").strip().lower() in {"1", "true", "yes"}
+SERVE_FRONTEND = os.getenv("VOXPROOF_SERVE_FRONTEND", "false").strip().lower() in {"1", "true", "yes"}
 RATE_LIMIT_PER_MIN = int(os.getenv("VOXPROOF_RATE_LIMIT_PER_MIN", "120"))
+_SESSION_SECRET_RAW = os.getenv("VOXPROOF_SESSION_SECRET", "").strip()
+SESSION_SECRET = (
+    _SESSION_SECRET_RAW.encode("utf-8")
+    if _SESSION_SECRET_RAW
+    else secrets.token_bytes(32)
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -50,8 +62,10 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Workspace-Id"],
+    allow_headers=["Content-Type", "Authorization", "X-Demo-Token"],
 )
+
+api_router = APIRouter()
 
 _RATE_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 
@@ -133,13 +147,37 @@ SYNTHETIC_DEMO_AGREEMENT = {
 }
 
 
-def resolve_workspace_id(x_workspace_id: str | None) -> str:
-    if not x_workspace_id:
-        return "" if DEMO_MODE else "default"
-    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "", x_workspace_id.strip())[:64]
-    if DEMO_MODE and len(cleaned) < 8:
-        return ""
-    return cleaned or ("default" if not DEMO_MODE else "")
+def create_demo_session_token() -> tuple[str, str]:
+    """Issue a cryptographically random session ID and HMAC-SHA256 signature."""
+    session_id = secrets.token_urlsafe(24)
+    signature = hmac.new(SESSION_SECRET, session_id.encode("utf-8"), hashlib.sha256).hexdigest()
+    return session_id, f"{session_id}.{signature}"
+
+
+def verify_demo_session_token(token: str | None) -> str | None:
+    """Verify server-issued HMAC-signed demo token; returns None if absent or invalid."""
+    if not token or "." not in token:
+        return None
+    session_id, provided_sig = token.strip().split(".", 1)
+    if not session_id or not provided_sig:
+        return None
+    expected_sig = hmac.new(SESSION_SECRET, session_id.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(provided_sig, expected_sig):
+        return None
+    return session_id
+
+
+def resolve_demo_workspace(x_demo_token: str | None, require_valid: bool = False) -> str:
+    """Resolve authenticated workspace in demo mode; never trusts client-chosen workspace IDs."""
+    if not DEMO_MODE:
+        return "default"
+    session_id = verify_demo_session_token(x_demo_token)
+    if session_id is None and require_valid:
+        raise HTTPException(
+            status_code=401,
+            detail="Valid demo session token required. Refresh session and try again."
+        )
+    return session_id or ""
 
 
 def initialize_database():
@@ -762,15 +800,15 @@ def extract_payment_terms(text):
 def extract_responsibilities(text):
     sentences = re.split(r"[.!?]", text)
     keywords = [
-        "responsible", "responsibility", "provide", "supply",
-        "arrange", "bring", "deliver", "materials", "tools",
+        "responsible", "responsibility", "provides?", "supply", "supplies",
+        "arranges?", "brings?", "delivers?", "materials", "tools",
     ]
 
     found = [
         sentence.strip()
         for sentence in sentences
         if sentence.strip() and any(
-            re.search(rf"\b{re.escape(word)}\b", sentence, re.IGNORECASE)
+            re.search(rf"\b{word}\b", sentence, re.IGNORECASE)
             for word in keywords
         )
     ]
@@ -852,16 +890,7 @@ def validate_deadline_date(deadline: str | None) -> str | None:
     return None
 
 
-@app.get("/")
-def home():
-    return {
-        "message": "VOXPROOF backend is running",
-        "status": "success",
-        "demo_mode": DEMO_MODE,
-    }
-
-
-@app.get("/health")
+@api_router.get("/health")
 def health():
     return {
         "status": "healthy",
@@ -870,7 +899,15 @@ def health():
     }
 
 
-@app.post("/agreements/extract")
+@api_router.post("/demo/session")
+def issue_demo_session(http_request: Request):
+    client_ip = http_request.client.host if http_request.client else "unknown"
+    check_rate_limit(client_ip)
+    _, token = create_demo_session_token()
+    return {"token": token, "demo_mode": DEMO_MODE}
+
+
+@api_router.post("/agreements/extract")
 def extract_agreement(
     request_body: TranscriptRequest,
     http_request: Request,
@@ -938,21 +975,16 @@ def extract_agreement(
     }
 
 
-@app.post("/agreements")
+@api_router.post("/agreements")
 def save_agreement(
     request: AgreementRequest,
     http_request: Request,
-    x_workspace_id: str | None = Header(default=None),
+    x_demo_token: str | None = Header(default=None),
 ):
     client_ip = http_request.client.host if http_request.client else "unknown"
     check_rate_limit(client_ip)
 
-    workspace_id = resolve_workspace_id(x_workspace_id)
-    if DEMO_MODE and not workspace_id:
-        raise HTTPException(
-            status_code=403,
-            detail="A valid X-Workspace-Id header is required to save agreements in public demo mode"
-        )
+    workspace_id = resolve_demo_workspace(x_demo_token, require_valid=True)
 
     if not request.transcript.strip():
         raise HTTPException(status_code=400, detail="Transcript is required")
@@ -1064,9 +1096,9 @@ def save_agreement(
     }
 
 
-@app.get("/agreements")
-def get_agreements(x_workspace_id: str | None = Header(default=None)):
-    workspace_id = resolve_workspace_id(x_workspace_id)
+@api_router.get("/agreements")
+def get_agreements(x_demo_token: str | None = Header(default=None)):
+    workspace_id = resolve_demo_workspace(x_demo_token, require_valid=False)
     with db_session() as connection:
         if DEMO_MODE:
             if workspace_id:
@@ -1087,12 +1119,12 @@ def get_agreements(x_workspace_id: str | None = Header(default=None)):
     return [dict(row) for row in rows]
 
 
-@app.get("/agreements/{agreement_id}")
-def get_agreement(agreement_id: int, x_workspace_id: str | None = Header(default=None)):
+@api_router.get("/agreements/{agreement_id}")
+def get_agreement(agreement_id: int, x_demo_token: str | None = Header(default=None)):
     if agreement_id < 1:
         raise HTTPException(status_code=404, detail="Agreement not found")
 
-    workspace_id = resolve_workspace_id(x_workspace_id)
+    workspace_id = resolve_demo_workspace(x_demo_token, require_valid=False)
     with db_session() as connection:
         if DEMO_MODE:
             if workspace_id:
@@ -1117,18 +1149,16 @@ def get_agreement(agreement_id: int, x_workspace_id: str | None = Header(default
     return dict(row)
 
 
-@app.patch("/agreements/{agreement_id}")
+@api_router.patch("/agreements/{agreement_id}")
 def update_agreement(
     agreement_id: int,
     request: AgreementUpdateRequest,
-    x_workspace_id: str | None = Header(default=None),
+    x_demo_token: str | None = Header(default=None),
 ):
     if agreement_id < 1:
         raise HTTPException(status_code=404, detail="Agreement not found")
 
-    workspace_id = resolve_workspace_id(x_workspace_id)
-    if DEMO_MODE and not workspace_id:
-        raise HTTPException(status_code=403, detail="Workspace header is required in demo mode")
+    workspace_id = resolve_demo_workspace(x_demo_token, require_valid=True)
 
     with db_session() as connection:
         existing = connection.execute(
@@ -1205,14 +1235,12 @@ def update_agreement(
     return dict(row)
 
 
-@app.delete("/agreements/{agreement_id}")
-def delete_agreement(agreement_id: int, x_workspace_id: str | None = Header(default=None)):
+@api_router.delete("/agreements/{agreement_id}")
+def delete_agreement(agreement_id: int, x_demo_token: str | None = Header(default=None)):
     if agreement_id < 1:
         raise HTTPException(status_code=404, detail="Agreement not found")
 
-    workspace_id = resolve_workspace_id(x_workspace_id)
-    if DEMO_MODE and not workspace_id:
-        raise HTTPException(status_code=403, detail="Workspace header is required in demo mode")
+    workspace_id = resolve_demo_workspace(x_demo_token, require_valid=True)
 
     with db_session() as connection:
         existing = connection.execute(
@@ -1242,3 +1270,34 @@ def delete_agreement(agreement_id: int, x_workspace_id: str | None = Header(defa
         "message": "Agreement deleted successfully",
         "agreement_id": agreement_id,
     }
+
+
+# Expose all API routes both at root (local dev & Docker nginx rewrite) and under /api (same-origin deployments)
+app.include_router(api_router)
+app.include_router(api_router, prefix="/api")
+
+if SERVE_FRONTEND and FRONTEND_DIST_DIR.is_dir():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/")
+    def serve_frontend_root():
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+
+    @app.get("/{full_path:path}")
+    def serve_frontend_spa(full_path: str):
+        if full_path.startswith("api/") or full_path in {"api", "docs", "openapi.json", "redoc"}:
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = (FRONTEND_DIST_DIR / full_path).resolve()
+        if candidate.is_file() and str(candidate).startswith(str(FRONTEND_DIST_DIR.resolve())):
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))
+else:
+    @app.get("/")
+    def home():
+        return {
+            "message": "VOXPROOF backend is running",
+            "status": "success",
+            "demo_mode": DEMO_MODE,
+        }
